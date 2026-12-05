@@ -1411,6 +1411,19 @@ function setupRealtimeSync(){
     if(currentUser && selDate) renderPanel();
   }));
 
+  // === Recolección de bandejas: solo rutas ABIERTAS (pocas lecturas) ===
+  try{
+    var _recQ = window.FB.query(window.FB.collection(window.FB.db, "recolecciones"), window.FB.where("cerrada", "==", false));
+    _realtimeUnsubs.push(window.FB.onSnapshot(_recQ, function(snap){
+      var arr = [];
+      snap.forEach(function(d){ arr.push(Object.assign({}, d.data(), {token: d.id})); });
+      state.recolecciones = arr;
+      recSync();
+      var retOv = document.getElementById("ovReturns");
+      if(currentUser && retOv && retOv.classList.contains("show") && !_recEditing()) renderReturnsPanel();
+    }, function(err){ console.warn("[FB] recolecciones:", err.message); }));
+  }catch(e){ console.warn("[FB] recolecciones:", e.message); }
+
   // === Bunching: solicitudes y variedades ===
   _realtimeUnsubs.push(FBApi.subscribeCollection("bunchingPedidos", function(items){
     state.bunchPedidos = items.map(function(r){ return Object.assign({}, r, {id: r._id}); });
@@ -1439,6 +1452,8 @@ function setupRealtimeSync(){
     state.returns = items.map(function(r){
       return Object.assign({}, r, {id: r._id});
     });
+    state._devReady = true;
+    recSync();
     fDev.done();
     if(currentUser){
       renderAll();
@@ -2555,9 +2570,9 @@ function shareGreenhouseDay(ds){
 /* ============================ VERSIÓN ============================
    Cambiar APP_VERSION en cada entrega. La app revisa cada 5 minutos si hay
    una versión publicada más nueva y muestra un aviso para recargar. */
-var APP_VERSION = "3.8";
-var APP_VERSION_DATE = "11-11-2026 23:30";
-var APP_VERSION_NOTES = "Solicitudes de bunching · trilladoras Nogueira · Real invernadero";
+var APP_VERSION = "4.0";
+var APP_VERSION_DATE = "05-12-2026 00:30";
+var APP_VERSION_NOTES = "Rutas de recolección de bandejas con link para el chofer · reporte formato invernadero";
 function showVersion(){
   var v = document.getElementById("appVersion");
   if(v) v.textContent = "v" + APP_VERSION;
@@ -4700,6 +4715,7 @@ function allFarmerBalances(){
 var returnsFilter = { showAll: false, search: "" };
 
 function openReturnsPanel(){
+  _recSel = null;
   document.getElementById("ovReturns").classList.add("show");
   renderReturnsPanel();
 }
@@ -4720,7 +4736,7 @@ function renderReturnsPanel(){
   var totalDev  = balances.reduce(function(s,b){return s + b.returned;}, 0);
   var withDebt  = balances.filter(function(b){return b.balance > 0;}).length;
 
-  var html = '';
+  var html = recRoutesHtml(balances);
   html += '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px">'
     + '<div style="padding:12px;background:var(--warn-soft);border-radius:8px;border:1px solid #f0d9ab">'
     + '<div style="font-size:20px;font-weight:800;color:var(--warn)">' + fmtNum(totalPend) + '</div>'
@@ -4769,7 +4785,7 @@ function renderReturnsPanel(){
       var lastDate = b.lastDispatch ? b.lastDispatch.split("-").reverse().join("-") : "—";
       html += '<div class="drow" style="border-color:' + borderColor + '">'
         + '<div class="d1">'
-        + '<div class="dname">' + esc(b.name) + (b.phone?' <span style="font-size:11px;color:var(--muted);font-weight:normal">' + esc(b.phone) + '</span>':'') + '</div>'
+        + '<div class="dname">' + esc(b.name) + (b.phone?' <span style="font-size:11px;color:var(--muted);font-weight:normal">' + esc(b.phone) + '</span>':'') + (recEnRuta(b.farmerId) ? ' <span class="tag sent" title="Está en una ruta de recolección abierta">🚚 en ruta</span>' : '') + '</div>'
         + '<div style="background:' + bgColor + ';color:' + color + ';padding:4px 12px;border-radius:8px;font-weight:800;font-size:14px;border:1px solid ' + borderColor + '">'
         + fmtNum(b.balance) + (isPending ? " pendientes" : " ✓ al día")
         + '</div></div>'
@@ -4880,6 +4896,10 @@ function deleteReturn(returnId){
   if(!r) return;
   var f = farmerById(r.farmerId);
   var name = f ? f.name : "(agricultor eliminado)";
+  if(r.recoleccion && recRuta(r.recoleccion)){
+    alert("Esta devolución la registró el chofer en una ruta de recolección que sigue abierta.\n\nCorríjala en la ruta (botón ✎ de esa parada); si la elimina aquí, la app la vuelve a crear.");
+    return;
+  }
   if(!confirm("¿Eliminar esta devolución?\n\n" + name + "\n" + r.quantity + " bandejas | " + r.date)) return;
 
   if(storageMode === "firebase"){
@@ -4893,6 +4913,227 @@ function deleteReturn(returnId){
 
   state.returns = state.returns.filter(function(x){return x.id !== returnId;});
   saveState();
+  renderReturnsPanel();
+}
+
+/* ===================== RECOLECCIÓN DE BANDEJAS: ruta con link para el chofer =====================
+   Ahorro de Firebase: el chofer lee 1 documento (la ruta) y escribe 1 vez por agricultor.
+   La app solo escucha las rutas ABIERTAS y convierte cada registro del chofer en una
+   devolución con ID fijo (no se duplica aunque varios equipos estén abiertos). */
+var _recSel = null;          // selección de agricultores al crear/ampliar una ruta
+function recRutas(){ return state.recolecciones || []; }
+function recRuta(token){ return recRutas().filter(function(r){ return r.token === token; })[0] || null; }
+function recEnRuta(farmerId){ return recRutas().some(function(r){ return (r.paradas || []).some(function(p){ return p.id === farmerId; }); }); }
+function recLink(token){
+  var base = location.href.split("#")[0].split("?")[0].replace(/[^\/]*$/, "");
+  return base + "recoleccion.html?r=" + token;
+}
+function _recEditing(){ var a = document.activeElement; return !!(a && a.closest && a.closest("#recForm")); }
+function recDevId(token, farmerId, alv){ return "rec_" + token + "_" + farmerId + "_" + (+alv || 0); }
+/* Bandejas por tipo que el chofer registró en una parada → {alv: cantidad} */
+function recPorAlv(reg, parada){
+  var out = {};
+  if(reg.porAlv && typeof reg.porAlv === "object"){
+    Object.keys(reg.porAlv).forEach(function(k){ var n = +reg.porAlv[k] || 0; if(n > 0) out[+k || 0] = n; });
+  } else if(+reg.bandejas > 0){
+    var tipos = ((parada && parada.alv) || []).filter(function(x){ return x.alveolos; });
+    out[tipos.length === 1 ? tipos[0].alveolos : 0] = +reg.bandejas;
+  }
+  return out;
+}
+/* Convierte lo que registró el chofer en devoluciones (crea, corrige o quita). Idempotente. */
+var _recBusy = {};
+function recSync(){
+  if(!currentUser || !state._devReady || storageMode !== "firebase" || !FBApi.isAvailable()) return;
+  var ret = {}; (state.returns || []).forEach(function(r){ ret[r.id] = r; });
+  recRutas().forEach(function(ruta){
+    var regs = ruta.registros || {}, quiere = {};
+    (ruta.paradas || []).forEach(function(par){
+      var reg = regs[par.id]; if(!reg) return;
+      var m = recPorAlv(reg, par), fecha = String(reg.atLocal || "").slice(0, 10);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) fecha = ruta.fecha || todayStr();
+      if(reg.atLocal){ var dl = new Date(reg.atLocal); if(!isNaN(dl)) fecha = dl.getFullYear() + "-" + String(dl.getMonth()+1).padStart(2,"0") + "-" + String(dl.getDate()).padStart(2,"0"); }
+      Object.keys(m).forEach(function(alv){
+        var id = recDevId(ruta.token, par.id, alv);
+        quiere[id] = {
+          farmerId: par.id, date: fecha, quantity: m[alv], alveolos: +alv || 0,
+          notes: ("Recolección" + (reg.chofer ? " · chofer " + reg.chofer : "") + (reg.entrego ? " · entregó " + reg.entrego : "") + (reg.obs ? " · " + reg.obs : "")).slice(0, 300),
+          user: "Chofer: " + (reg.chofer || ruta.chofer || "—"), recoleccion: ruta.token,
+          createdAt: reg.atLocal || new Date().toISOString()
+        };
+      });
+    });
+    Object.keys(quiere).forEach(function(id){
+      var r = ret[id], q = quiere[id];
+      if(_recBusy[id] || (r && +r.quantity === q.quantity && r.date === q.date && (r.notes || "") === q.notes)) return;
+      _recBusy[id] = 1;
+      FBApi.setDocument("devoluciones", id, q).catch(function(e){ console.warn("[Recolección]", e.message); }).then(function(){ delete _recBusy[id]; });
+    });
+    // Correcciones del chofer: quita las devoluciones de esta ruta que ya no corresponden
+    (state.returns || []).forEach(function(r){
+      if(r.recoleccion !== ruta.token || quiere[r.id] || _recBusy[r.id]) return;
+      _recBusy[r.id] = 1;
+      FBApi.deleteDocument("devoluciones", r.id).catch(function(e){ console.warn("[Recolección]", e.message); }).then(function(){ delete _recBusy[r.id]; });
+    });
+  });
+}
+function recResumen(ruta){
+  var regs = ruta.registros || {}, n = 0, b = 0, debe = 0;
+  (ruta.paradas || []).forEach(function(p){
+    debe += +p.debe || 0;
+    var r = regs[p.id]; if(!r) return;
+    n++; var m = recPorAlv(r, p); Object.keys(m).forEach(function(k){ b += m[k]; });
+  });
+  return {paradas: (ruta.paradas || []).length, hechas: n, bandejas: b, debe: debe};
+}
+function recRoutesHtml(balances){
+  var admin = canShareToDriver(), rutas = recRutas();
+  if(!admin && !rutas.length) return "";
+  var h = '<div class="sec" style="margin:0 0 14px;padding:12px;border:1px solid var(--blue-line);border-radius:10px;background:var(--blue-soft)">'
+    + '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h4 style="margin:0">🚚 Rutas de recolección</h4>'
+    + (admin && !_recSel ? '<button class="btn primary sm" onclick="recNueva()">➕ Nueva ruta para el chofer</button>' : '') + '</div>';
+  if(_recSel) return h + recFormHtml(balances) + '</div>';
+  if(!rutas.length) h += '<div style="font-size:12.5px;color:var(--muted);margin-top:6px">Arma una ruta con los agricultores que deben bandejas y envía el link al chofer por WhatsApp: él registra lo que recibe en cada campo y se descuenta solo del saldo.</div>';
+  rutas.slice().sort(function(a,b){ return String(a.fecha).localeCompare(String(b.fecha)); }).forEach(function(ruta){
+    var r = recResumen(ruta), t = "'" + ruta.token + "'";
+    h += '<div style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:8px">'
+      + '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><strong>📅 ' + esc((ruta.fecha || "").split("-").reverse().join("-")) + ' · ' + esc(ruta.vehiculo || "") + (ruta.chofer ? ' · ' + esc(ruta.chofer) : '') + '</strong>'
+      + '<span style="font-weight:800;color:var(--ok)">' + fmtNum(r.bandejas) + ' de ' + fmtNum(r.debe) + ' recolectadas</span></div>'
+      + '<div style="font-size:12.5px;color:var(--muted);margin:3px 0 6px">' + r.hechas + ' de ' + r.paradas + ' agricultores visitados</div>'
+      + '<div style="font-size:12.5px">' + (ruta.paradas || []).map(function(p){
+          var g = (ruta.registros || {})[p.id], m = g ? recPorAlv(g, p) : null, tot = 0;
+          if(m) Object.keys(m).forEach(function(k){ tot += m[k]; });
+          return '<div style="padding:2px 0">' + (g ? '✅' : '⏳') + ' ' + esc(p.nombre) + ' <span style="color:var(--muted)">(' + esc(p.comuna || "—") + ')</span> · debe ' + fmtNum(p.debe)
+            + (g ? ' · <strong>devolvió ' + fmtNum(tot) + '</strong>' + (g.entrego ? ' · entregó ' + esc(g.entrego) : '') + (g.obs ? ' · ' + esc(g.obs) : '') : '') + '</div>';
+        }).join("") + '</div>'
+      + (admin ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
+        + '<a href="#" class="wa-share" onclick="recWhatsApp(' + t + ');return false;">' + waSvg() + 'Enviar al chofer</a>'
+        + '<button class="btn ghost sm" onclick="recCopiar(' + t + ')">🔗 Copiar link</button>'
+        + '<button class="btn ghost sm" onclick="recAmpliar(' + t + ')">➕ Agregar agricultores</button>'
+        + '<button class="btn success sm" onclick="recCerrar(' + t + ')">✔ Cerrar ruta</button>'
+        + (r.hechas ? '' : '<button class="btn danger sm" onclick="recEliminar(' + t + ')">🗑 Eliminar</button>')
+        + '</div>' : '')
+      + '</div>';
+  });
+  return h + '</div>';
+}
+function recNueva(){
+  var hoy = todayStr(), t = state.config.trucks || [];
+  _recSel = {token: null, fecha: hoy, chofer: "", vehiculo: t.length ? t[0].name : "", ids: {}, q: ""};
+  renderReturnsPanel();
+}
+function recAmpliar(token){
+  var r = recRuta(token); if(!r) return;
+  var ids = {}; (r.paradas || []).forEach(function(p){ ids[p.id] = 1; });
+  _recSel = {token: token, fecha: r.fecha, chofer: r.chofer || "", vehiculo: r.vehiculo || "", ids: ids, q: ""};
+  renderReturnsPanel();
+}
+function recFormHtml(balances){
+  var S = _recSel, ruta = S.token ? recRuta(S.token) : null;
+  var lista = balances.filter(function(b){ return b.balance > 0 || S.ids[b.farmerId]; }).map(function(b){ var f = farmerById(b.farmerId) || {}; return {b: b, f: f}; });
+  lista.sort(function(x, y){ return String(x.f.comuna || "~").localeCompare(String(y.f.comuna || "~")) || y.b.balance - x.b.balance; });
+  var q = normTxt(S.q || ""), sel = 0, tot = 0;
+  lista.forEach(function(x){ if(S.ids[x.b.farmerId]){ sel++; tot += Math.max(0, x.b.balance); } });
+  var h = '<div id="recForm" style="margin-top:8px">'
+    + '<div class="row2" style="gap:8px"><div><label>Fecha</label><input type="date" value="' + esc(S.fecha) + '" onchange="_recSel.fecha=this.value"' + (ruta ? ' disabled' : '') + '></div>'
+    + '<div><label>Vehículo</label><select onchange="_recSel.vehiculo=this.value"' + (ruta ? ' disabled' : '') + '>' + (state.config.trucks || []).map(function(t){ return '<option' + (t.name === S.vehiculo ? ' selected' : '') + '>' + esc(t.name) + '</option>'; }).join("") + '</select></div></div>'
+    + '<div><label>Chofer</label><input value="' + esc(S.chofer) + '" placeholder="Ej: Marco Vidal" oninput="_recSel.chofer=this.value"' + (ruta ? ' disabled' : '') + '></div>'
+    + '<div style="display:flex;gap:8px;align-items:center;margin:10px 0 6px;flex-wrap:wrap"><input id="rec_q" placeholder="🔍 Buscar agricultor o comuna" value="' + esc(S.q) + '" style="flex:1;min-width:180px" oninput="_recSel.q=this.value;recFiltrar()">'
+    + '<span id="rec_cnt" style="font-size:13px;font-weight:700;color:var(--navy)">' + sel + ' agricultores · ' + fmtNum(tot) + ' bandejas</span></div>'
+    + '<div style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff">';
+  var last = null;
+  lista.forEach(function(x){
+    var com = x.f.comuna || "Sin comuna";
+    if(com !== last){ h += '<div class="rec_com" style="padding:5px 10px;background:#eef3f8;font-size:11.5px;font-weight:800;color:var(--navy);text-transform:uppercase">' + esc(com) + '</div>'; last = com; }
+    var vis = !q || normTxt(x.b.name + " " + com).indexOf(q) >= 0;
+    h += '<label class="rec_it" data-t="' + esc(normTxt(x.b.name + " " + com)) + '" data-b="' + Math.max(0, x.b.balance) + '" style="display:' + (vis ? 'flex' : 'none') + ';gap:8px;align-items:center;padding:7px 10px;border-top:1px solid var(--line);font-weight:normal;color:var(--ink);margin:0;cursor:pointer">'
+      + '<input type="checkbox" style="width:auto;min-height:auto" value="' + esc(x.b.farmerId) + '"' + (S.ids[x.b.farmerId] ? ' checked' : '') + ' onchange="if(this.checked)_recSel.ids[this.value]=1;else delete _recSel.ids[this.value];recFiltrar()">'
+      + '<span style="flex:1">' + esc(x.b.name) + (alvText(x.b.alv) ? ' <small style="color:var(--muted)">' + esc(alvText(x.b.alv)) + '</small>' : '') + '</span>'
+      + '<strong style="color:var(--warn)">' + fmtNum(x.b.balance) + '</strong></label>';
+  });
+  h += '</div><div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">'
+    + '<button class="btn primary" onclick="recGuardar()">' + (ruta ? '💾 Guardar agricultores' : '✔ Crear ruta') + '</button>'
+    + '<button class="btn ghost sm" onclick="_recSel=null;renderReturnsPanel()">Cancelar</button></div></div>';
+  return h;
+}
+function recFiltrar(){
+  var q = normTxt((_recSel && _recSel.q) || ""), n = 0, t = 0;
+  Array.prototype.forEach.call(document.querySelectorAll("#recForm .rec_it"), function(el){
+    el.style.display = (!q || el.getAttribute("data-t").indexOf(q) >= 0) ? "flex" : "none";
+    var c = el.querySelector("input"); if(c.checked){ n++; t += +el.getAttribute("data-b") || 0; }
+  });
+  var k = document.getElementById("rec_cnt"); if(k) k.textContent = n + " agricultores · " + fmtNum(t) + " bandejas";
+}
+function recParada(id, bal){
+  var f = farmerById(id) || {};
+  return {id: id, nombre: f.name || bal.name || "—", comuna: f.comuna || "", direccion: f.address || "", telefono: f.phone || "",
+    maps: mapsHref(f) || "", debe: Math.max(0, bal.balance),
+    alv: (bal.alv || []).filter(function(x){ return x.balance > 0; }).map(function(x){ return {alveolos: +x.alveolos || 0, debe: x.balance}; })};
+}
+function recGuardar(){
+  var S = _recSel; if(!S) return;
+  var ids = Object.keys(S.ids);
+  if(!ids.length){ alert("Marca al menos un agricultor."); return; }
+  var bal = {}; allFarmerBalances().forEach(function(b){ bal[b.farmerId] = b; });
+  if(S.token){
+    var ruta = recRuta(S.token); if(!ruta) return;
+    var regs = ruta.registros || {}, actuales = {};
+    (ruta.paradas || []).forEach(function(p){ actuales[p.id] = p; });
+    var quitados = (ruta.paradas || []).filter(function(p){ return !S.ids[p.id] && regs[p.id]; });
+    if(quitados.length){ alert("No se pueden quitar agricultores que el chofer ya visitó: " + quitados.map(function(p){ return p.nombre; }).join(", ")); return; }
+    // Los que ya estaban mantienen su "debe" original; los nuevos toman el saldo de hoy
+    var paradas = ids.map(function(id){ return actuales[id] || recParada(id, bal[id] || {balance: 0, alv: []}); });
+    FBApi.updateDocument("recolecciones", S.token, {paradas: paradas, updatedAt: new Date().toISOString()})
+      .then(function(){ _recSel = null; renderReturnsPanel(); })
+      .catch(function(e){ alert("❌ No se pudo guardar: " + e.message); });
+    return;
+  }
+  if(!S.chofer.trim() && !confirm("No indicaste el chofer. ¿Crear la ruta igual?")) return;
+  var token = newDriverToken();
+  var doc = {fecha: S.fecha || todayStr(), chofer: S.chofer.trim(), vehiculo: S.vehiculo || "", cerrada: false,
+    paradas: ids.map(function(id){ return recParada(id, bal[id] || {balance: 0, alv: []}); })
+      .sort(function(a,b){ return String(a.comuna).localeCompare(String(b.comuna)); }),
+    registros: {}, createdAt: new Date().toISOString(), createdBy: currentUser};
+  FBApi.setDocument("recolecciones", token, doc).then(function(){
+    state.recolecciones = recRutas().filter(function(r){ return r.token !== token; }).concat([Object.assign({token: token}, doc)]);
+    _recSel = null; renderReturnsPanel();
+    if(confirm("✅ Ruta creada con " + doc.paradas.length + " agricultores.\n\n¿Enviar el link al chofer por WhatsApp ahora?")) recWhatsApp(token);
+  }).catch(function(e){
+    alert("❌ No se pudo crear la ruta: " + e.message + "\n\nRevisa que las reglas de Firebase estén actualizadas (bloque «recolecciones»).");
+  });
+}
+function recMensaje(ruta){
+  var L = ["🚚 *RECOLECCIÓN DE BANDEJAS · SPS CHILE*", "📅 " + dayLong(ruta.fecha || todayStr()), "🚛 " + (ruta.vehiculo || "") + (ruta.chofer ? " · " + ruta.chofer : ""), ""];
+  var tot = 0;
+  (ruta.paradas || []).forEach(function(p, i){
+    tot += +p.debe || 0;
+    L.push((_numEmoji[i] || (i + 1) + ".") + " *" + p.nombre + "*" + (p.comuna ? " (" + p.comuna + ")" : "") + " · debe *" + fmtNum(p.debe) + "*");
+  });
+  L.push("", "📦 *Total a recolectar: " + fmtNum(tot) + " bandejas*", "",
+    "👉 Registra lo que recibes en cada campo aquí:", recLink(ruta.token), "",
+    "_Ábrelo antes de salir: funciona aunque no haya señal._");
+  return L.join("\n");
+}
+function recWhatsApp(token){ var r = recRuta(token); if(r) _shareText(recMensaje(r)); }
+function recCopiar(token){
+  var l = recLink(token);
+  try{ navigator.clipboard.writeText(l).then(function(){ alert("🔗 Link copiado:\n" + l); }, function(){ prompt("Copia el link:", l); }); }
+  catch(e){ prompt("Copia el link:", l); }
+}
+function recCerrar(token){
+  var ruta = recRuta(token); if(!ruta) return;
+  var r = recResumen(ruta);
+  if(!confirm("¿Cerrar la ruta del " + (ruta.fecha || "").split("-").reverse().join("-") + "?\n\n"
+    + r.hechas + " de " + r.paradas + " agricultores visitados · " + fmtNum(r.bandejas) + " bandejas recolectadas.\n\n"
+    + "Las devoluciones ya quedaron registradas. Después de cerrarla el chofer no podrá modificarla.")) return;
+  recSync();
+  FBApi.updateDocument("recolecciones", token, {cerrada: true, cerradaAt: new Date().toISOString(), cerradaPor: currentUser})
+    .catch(function(e){ alert("❌ No se pudo cerrar: " + e.message); });
+}
+function recEliminar(token){
+  if(!confirm("¿Eliminar esta ruta? El link del chofer dejará de funcionar.")) return;
+  state.recolecciones = recRutas().filter(function(r){ return r.token !== token; });
+  FBApi.deleteDocument("recolecciones", token).catch(function(e){ alert("❌ " + e.message); });
   renderReturnsPanel();
 }
 
@@ -7104,27 +7345,31 @@ window.addEventListener("storage", function(e){
    - Permisos por FM: cada usuario solo ve sus producciones (admin ve todas)
    ═══════════════════════════════════════════════════════════════════ */
 
+/* Mismo orden y nombres que el reporte "Alerta Invernadero" que envía el invernadero */
 var GH_HEADERS = [
-  "FM",                            // 0  A
-  "SPS CODE",                      // 1  B
-  "ESPECIE",                       // 2  C
-  "CONTRATO INVERNADERO",          // 3  D
-  "FECHA DE SIEMBRA",              // 4  E
-  "N° BANDEJAS SEMBRADAS",         // 5  F
-  "N° PLANTAS TOTALES",            // 6  G
-  "% GERMINACION REAL",            // 7  H
-  "DIAS A TRASPLANTE OPTIMOS",     // 8  I
-  "FECHA A TRANSPLANTAR OPTIMA",   // 9  J
-  "MAXIMO DIAS A TRASPLANTE",      // 10 K
-  "FECHA MAXIMA A TRASPLANTAR",    // 11 L
-  "DIAS REALES EN INVERNADERO",    // 12 M
-  "DIAS DE RETRASO SIN DESPACHO",  // 13 N
-  "N° BANDEJAS ",                  // 14 O  ← app: bandejas despachadas
-  "N° PLANTAS",                    // 15 P  ← app: plantas despachadas
-  "STOCK BANDEJAS ",               // 16 Q  ← app: stock actual
-  "OBSERVACIONES"                  // 17 R
+  "FM",                            // 1  A
+  "CLIENTE",                       // 2  B
+  "ESPECIE",                       // 3  C
+  "VARIEDAD",                      // 4  D
+  "SPS CODE",                      // 5  E
+  "CONTRATO INVERNADERO",          // 6  F
+  "CUBICACION BANDEJA",            // 7  G
+  "FECHA DE SIEMBRA",              // 8  H
+  "N° BANDEJAS SEMBRADAS",         // 9  I
+  "% GERMINACION REAL",            // 10 J
+  "N° PLANTAS TOTALES",            // 11 K
+  "DIAS A TRASPLANTE OPTIMOS",     // 12 L
+  "FECHA A TRANSPLANTAR OPTIMA",   // 13 M
+  "MAXIMO DIAS A TRASPLANTE",      // 14 N
+  "FECHA MAXIMA A TRASPLANTAR",    // 15 O
+  "DIAS REALES EN INVERNADERO",    // 16 P
+  "DIAS DE RETRASO SIN DESPACHO",  // 17 Q
+  "N° BANDEJAS ",                  // 18 R  ← app: bandejas despachadas
+  "N° PLANTAS",                    // 19 S  ← app: plantas despachadas
+  "STOCK BANDEJAS ",               // 20 T  ← app: stock actual
+  "OBSERVACIONES"                  // 21 U
 ];
-var GH_COL_WIDTHS = [6,12,14,10,14,16,16,14,14,16,14,16,14,16,12,12,12,32];
+var GH_COL_WIDTHS = [7,18,14,14,11,13,12,13,12,13,13,12,14,12,14,12,13,11,12,11,40];
 
 /* ---------- Helpers de producción ---------- */
 
@@ -7970,40 +8215,47 @@ function exportGreenhouseReport(){
     };
   });
 
-  // Datos: TODAS las producciones de la temporada activa
+  // Datos: TODAS las producciones de la temporada activa, en el orden del invernadero (por contrato)
   var prods = state.productions.filter(function(p){
     return !p.season || p.season === state.season;
+  }).sort(function(a, b){
+    return String(a.contrato).localeCompare(String(b.contrato), undefined, {numeric: true}) || String(a.fm).localeCompare(String(b.fm));
   });
+  // Fecha "pura" (medianoche UTC) para que Excel no le agregue horas
+  var xd = function(d){ return d ? new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())) : null; };
+  var NCOL = GH_HEADERS.length;
 
   prods.forEach(function(p){
     var snap = getProductionSnapshot(p);
     var germ = (+p.germinacion || 0);
     if(germ > 1) germ = germ / 100;
-
-    // Convertir fechas a Date reales para Excel
-    var fSiembra = p.fechaSiembra ? localDateFromYMD(p.fechaSiembra) : null;
-    var fOpt = snap.fechaOptima;
-    var fMax = snap.fechaMaxima;
+    var pendiente = !!p.germPendiente && !(germ > 0);
+    var variedad = p.variedad;
+    if(variedad != null && /^\d+$/.test(String(variedad).trim())) variedad = +variedad;   // el invernadero la trae como número
+    var contrato = /^\d+$/.test(String(p.contrato).trim()) ? +p.contrato : p.contrato;
 
     ws.addRow([
       p.fm,                                                       // A
-      p.spsCode,                                                  // B
+      p.cliente || "",                                            // B
       p.especie,                                                  // C
-      p.contrato,                                                 // D
-      fSiembra,                                                   // E
-      p.bandejasSembradas || null,                                // F
-      snap.plantasTotales || null,                                // G
-      germ || null,                                               // H
-      p.diasOptimos,                                              // I
-      fOpt,                                                       // J
-      p.diasMaximos,                                              // K
-      fMax,                                                       // L
-      snap.diasEnInvernadero || null,                             // M
-      snap.diasRetraso || null,                                   // N
-      snap.despachadas || null,                                   // O ← app
-      snap.plantasDespachadas || null,                            // P ← app
-      snap.stockBandejas,                                         // Q ← app
-      p.observaciones || ""                                       // R
+      variedad == null ? "" : variedad,                           // D
+      p.spsCode,                                                  // E
+      contrato,                                                   // F
+      +p.alveolos || null,                                        // G
+      xd(p.fechaSiembra ? localDateFromYMD(p.fechaSiembra) : null), // H
+      p.bandejasSembradas || null,                                // I
+      pendiente ? "PENDIENTE" : (germ || null),                   // J
+      pendiente ? null : (snap.plantasTotales || null),           // K
+      p.diasOptimos,                                              // L
+      xd(snap.fechaOptima),                                       // M
+      p.diasMaximos,                                              // N
+      xd(snap.fechaMaxima),                                       // O
+      snap.diasEnInvernadero || null,                             // P
+      snap.diasRetraso || null,                                   // Q
+      snap.despachadas || null,                                   // R ← app
+      snap.plantasDespachadas || null,                            // S ← app
+      snap.stockBandejas,                                         // T ← app
+      p.observaciones || ""                                       // U
     ]);
   });
 
@@ -8012,7 +8264,8 @@ function exportGreenhouseReport(){
   for(var r=2; r<=lastRow; r++){
     var row = ws.getRow(r);
     row.height = 20;
-    for(var c=1; c<=18; c++){
+    var diasRet = row.getCell(17).value, conStock = (+row.getCell(20).value || 0) > 0;
+    for(var c=1; c<=NCOL; c++){
       var cell = row.getCell(c);
       cell.border = {
         top:    {style:"thin", color:{argb:"FF8AA0BC"}},
@@ -8022,33 +8275,26 @@ function exportGreenhouseReport(){
       };
       cell.font = {name:"Arial", size:10};
       cell.alignment = {vertical:"middle"};
-      if(r % 2 === 0){
+      // Rojo: pasó la fecha máxima y todavía quedan bandejas · gris suave: filas pares
+      if(diasRet && diasRet > 0 && conStock){
+        cell.fill = {type:"pattern", pattern:"solid", fgColor:{argb:"FFFCE4E4"}};
+      } else if(r % 2 === 0){
         cell.fill = {type:"pattern", pattern:"solid", fgColor:{argb:"FFF5F8FA"}};
-      }
-    }
-
-    // Colorea filas rojas/amarillas según estado (columna N)
-    var diasRet = row.getCell(14).value;
-    if(diasRet && diasRet > 0){
-      for(var cc=1; cc<=18; cc++){
-        row.getCell(cc).fill = {type:"pattern", pattern:"solid", fgColor:{argb:"FFFCE4E4"}};
       }
     }
   }
 
   // Formatos numéricos
-  ws.getColumn(5).numFmt = 'dd-mm-yyyy';   // FECHA SIEMBRA
-  ws.getColumn(10).numFmt = 'dd-mm-yyyy';  // FECHA OPTIMA
-  ws.getColumn(12).numFmt = 'dd-mm-yyyy';  // FECHA MAX
-  ws.getColumn(6).numFmt = '#,##0';        // BANDEJAS SEMB
-  ws.getColumn(7).numFmt = '#,##0';        // PLANTAS TOT
-  ws.getColumn(8).numFmt = '0%';           // GERMINACION (igual que el reporte del invernadero)
-  ws.getColumn(15).numFmt = '#,##0';       // BANDEJAS DESP
-  ws.getColumn(16).numFmt = '#,##0';       // PLANTAS DESP
-  ws.getColumn(17).numFmt = '#,##0';       // STOCK
+  [8,13,15].forEach(function(c){ ws.getColumn(c).numFmt = 'dd-mm-yyyy'; });      // fechas
+  ws.getColumn(9).numFmt = '#,##0.##';     // BANDEJAS SEMB (hay medias bandejas)
+  ws.getColumn(10).numFmt = '0%';          // GERMINACION (igual que el reporte del invernadero)
+  ws.getColumn(11).numFmt = '#,##0';       // PLANTAS TOT
+  ws.getColumn(18).numFmt = '#,##0';       // BANDEJAS DESP
+  ws.getColumn(19).numFmt = '#,##0';       // PLANTAS DESP
+  ws.getColumn(20).numFmt = '#,##0.##';    // STOCK
 
   // Centrar columnas cortas
-  [1,2,4,9,11,13,14].forEach(function(c){
+  [1,5,6,7,10,12,14,16,17].forEach(function(c){
     ws.getColumn(c).alignment = {vertical:"middle", horizontal:"center"};
   });
 
@@ -8056,7 +8302,7 @@ function exportGreenhouseReport(){
   GH_COL_WIDTHS.forEach(function(w,i){ ws.getColumn(i+1).width = w; });
 
   // AutoFilter
-  ws.autoFilter = {from: {row:1, column:1}, to: {row:lastRow, column:18}};
+  ws.autoFilter = {from: {row:1, column:1}, to: {row:lastRow, column:NCOL}};
 
   // Descargar
   var filename = "ALERTA_INVERNADERO_" + state.season + "_" + todayStrDDMMYYYY() + ".xlsx";

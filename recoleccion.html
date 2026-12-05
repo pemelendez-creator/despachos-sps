@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14366E">
+<meta name="robots" content="noindex, nofollow">
+<title>Recolección SPS · Chofer</title>
+<link rel="icon" href="icon-192.png">
+<script>
+  // Guarda la página en el teléfono para poder abrirla sin señal
+  if("serviceWorker" in navigator){
+    navigator.serviceWorker.register("chofer-sw.js", {scope: "./recoleccion.html"}).catch(function(){});
+  }
+</script>
+<style>
+  :root{
+    --navy:#14366E; --navy-dark:#0f2a55; --blue:#1F5BA6; --ink:#1b2430; --muted:#5b6b7c;
+    --line:#d8e0ea; --bg:#f5f7fb; --ok:#2e7d52; --ok-soft:#e6f3ec; --warn:#b06a00; --warn-soft:#fff4e2;
+    --danger:#b3261e; --danger-soft:#fbe9e7;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--ink);font-size:16px;line-height:1.45}
+  header{background:linear-gradient(120deg,var(--navy),var(--navy-dark));color:#fff;padding:14px 16px;display:flex;align-items:center;gap:12px}
+  header img{width:44px;height:44px;border-radius:9px;background:#fff;padding:3px}
+  header h1{margin:0;font-size:17px}
+  header p{margin:1px 0 0;font-size:12px;opacity:.8;text-transform:uppercase;letter-spacing:.04em}
+  main{max-width:520px;margin:0 auto;padding:16px 16px 60px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(20,54,110,.08)}
+  .card.ok{border-color:#bfe0cd;background:#fbfefc}
+  .card.zero{border-color:#e3d2b5;background:#fffcf6}
+  .name{font-size:17px;font-weight:800;color:var(--navy);margin:0}
+  .sub{font-size:13.5px;color:var(--muted);margin:2px 0 6px}
+  .debe{display:inline-block;background:var(--warn-soft);color:var(--warn);border:1px solid #f0d9ab;border-radius:8px;padding:4px 10px;font-weight:800;font-size:15px;margin:2px 4px 2px 0}
+  .done{display:inline-block;background:var(--ok-soft);color:var(--ok);border:1px solid #bfe0cd;border-radius:8px;padding:4px 10px;font-weight:800;font-size:15px}
+  .links{display:flex;gap:8px;margin-top:8px}
+  .links a{flex:1;text-align:center;text-decoration:none;border:1px solid var(--line);border-radius:10px;padding:9px;font-weight:700;color:var(--blue);background:#f4f8fd;font-size:14.5px}
+  .sum{display:flex;gap:10px;margin-top:8px}
+  .sum div{flex:1;text-align:center;background:#f4f8fd;border-radius:10px;padding:8px}
+  .sum b{display:block;font-size:22px;color:var(--navy)}
+  .sum span{font-size:11.5px;color:var(--muted);text-transform:uppercase}
+  label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin:12px 0 5px}
+  input[type=text],input[type=number]{width:100%;font-size:18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);font-family:inherit}
+  .btn{display:block;width:100%;border:0;border-radius:12px;padding:15px;font-size:17px;font-weight:800;color:#fff;background:var(--navy);margin-top:14px;cursor:pointer}
+  .btn.go{background:#1f7a46}
+  .btn.light{background:#e8eef6;color:var(--navy);font-size:15px;padding:12px;margin-top:8px}
+  .btn.small{display:inline-block;width:auto;padding:9px 14px;font-size:14px;margin:8px 6px 0 0}
+  .btn:disabled{opacity:.55}
+  .msg{padding:12px 14px;border-radius:10px;font-size:14.5px;margin-top:10px}
+  .msg.ok{background:var(--ok-soft);color:var(--ok)}
+  .msg.warn{background:var(--warn-soft);color:var(--warn)}
+  .msg.err{background:var(--danger-soft);color:var(--danger)}
+  .pend{display:inline-block;background:var(--warn-soft);color:var(--warn);border-radius:8px;padding:4px 9px;font-size:12.5px;font-weight:700;margin-top:6px}
+  .center{text-align:center;color:var(--muted);padding:40px 10px}
+  .net{position:sticky;top:0;z-index:20;background:#5b3a00;color:#fff;font-size:14px;font-weight:700;padding:9px 14px;text-align:center}
+  .net.sync{background:#1F5BA6}
+  .hidden{display:none !important}
+  h3{margin:18px 2px 8px;font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+</style>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import {
+    initializeFirestore, persistentLocalCache, doc, getDoc, updateDoc, serverTimestamp
+  } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyDQ_6odz6hR4nBbiiNSrbCZzMOKK1aY38k",
+    authDomain: "despachos-sps.firebaseapp.com",
+    projectId: "despachos-sps",
+    storageBucket: "despachos-sps.firebasestorage.app",
+    messagingSenderId: "591821873195",
+    appId: "1:591821873195:web:fcbffa0907857adb0dca6e"
+  };
+  // App con nombre propio: no toca la sesión de la app central
+  const app = initializeApp(firebaseConfig, "recoleccion");
+  let db;
+  try{ db = initializeFirestore(app, { localCache: persistentLocalCache() }); }
+  catch(e){ db = initializeFirestore(app, {}); }
+  window.FBC = { db, doc, getDoc, updateDoc, serverTimestamp };
+  window.dispatchEvent(new Event("fbc-ready"));
+</script>
+</head>
+<body>
+<header>
+  <img src="icon-192.png" alt="SPS">
+  <div>
+    <h1>Recolección de bandejas</h1>
+    <p>South Pacific Seeds Chile · Chofer</p>
+  </div>
+</header>
+<div class="net hidden" id="netBar"></div>
+<main id="main">
+  <div class="center">Cargando ruta…</div>
+</main>
+
+<script>
+(function(){
+  "use strict";
+  var token = (new URLSearchParams(location.search).get("r") || "").trim();
+  var main = document.getElementById("main");
+  var ruta = null, abierta = null, rendered = false;
+  var KEY_R = "sps_ruta_" + token, KEY_Q = "sps_rq_" + token;
+
+  function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+  function fmtNum(n){ return (+n || 0).toLocaleString("es-CL"); }
+  function fmtFecha(ds){ if(!ds) return ""; var p = String(ds).split("-"); var d = new Date(+p[0], +p[1]-1, +p[2]); var t = d.toLocaleDateString("es-CL", {weekday:"long", day:"numeric", month:"long"}); return t.charAt(0).toUpperCase() + t.slice(1); }
+  function fmtHora(iso){ if(!iso) return ""; var d = new Date(iso); return isNaN(d) ? "" : d.toLocaleTimeString("es-CL", {hour:"2-digit", minute:"2-digit"}); }
+  function jget(k){ try{ return JSON.parse(localStorage.getItem(k) || "null"); }catch(e){ return null; } }
+  function jset(k, v){ try{ if(v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+  function lsGet(k){ try{ return localStorage.getItem(k) || ""; }catch(e){ return ""; } }
+  function lsSet(k, v){ try{ localStorage.setItem(k, v); }catch(e){} }
+  function limpiar(o){ return JSON.parse(JSON.stringify(o, function(k, v){ return (v && typeof v === "object" && typeof v.toDate === "function") ? null : v; })); }
+  function withTimeout(p, ms){ return Promise.race([p, new Promise(function(_, rej){ setTimeout(function(){ rej(new Error("timeout")); }, ms); })]); }
+  function fail(msg){ main.innerHTML = '<div class="card center"><div style="font-size:44px">⚠️</div><p>' + esc(msg) + '</p></div>'; }
+  function outbox(){ return jget(KEY_Q) || {}; }
+  function registros(){
+    var r = Object.assign({}, (ruta && ruta.registros) || {}), q = outbox();
+    Object.keys(q).forEach(function(id){ r[id] = Object.assign({}, q[id], {pendiente: true}); });
+    return r;
+  }
+  function totalReg(g){
+    if(!g) return 0;
+    if(g.porAlv){ var t = 0; Object.keys(g.porAlv).forEach(function(k){ t += +g.porAlv[k] || 0; }); return t; }
+    return +g.bandejas || 0;
+  }
+
+  function netBar(){
+    var bar = document.getElementById("netBar"), n = Object.keys(outbox()).length;
+    if(!navigator.onLine){ bar.className = "net"; bar.textContent = "📵 Sin señal · registra igual: se enviará solo cuando vuelva la señal"; }
+    else if(n){ bar.className = "net sync"; bar.textContent = "📶 Enviando " + n + " registro(s) guardados sin señal…"; }
+    else bar.className = "net hidden";
+  }
+  window.addEventListener("online", function(){ netBar(); flush(); });
+  window.addEventListener("offline", netBar);
+
+  function start(){
+    if(!/^[A-Za-z0-9]{20,}$/.test(token)){ fail("El link no es válido. Pide a logística que te lo envíe de nuevo."); return; }
+    netBar();
+    var local = jget(KEY_R);
+    if(local){ ruta = local; render(); rendered = true; }
+    if(window.FBC) cargar(); else window.addEventListener("fbc-ready", cargar, {once: true});
+    setTimeout(function(){
+      if(!rendered) fail(navigator.onLine ? "No se pudo cargar la ruta. Revisa tu señal e intenta de nuevo."
+        : "📵 Sin señal. Abre este link una vez con señal (por ejemplo en la bodega) y después funcionará aunque no haya señal.");
+    }, 12000);
+  }
+  function cargar(){
+    withTimeout(FBC.getDoc(FBC.doc(FBC.db, "recolecciones", token)), 8000).then(function(snap){
+      if(!snap.exists()){ if(!rendered) fail("Esta ruta no existe o fue eliminada. Pide a logística que te envíe el link de nuevo."); return; }
+      ruta = limpiar(snap.data()); jset(KEY_R, ruta);
+      if(abierta == null || !document.getElementById("f_tot")) render();
+      rendered = true; flush();
+    }).catch(function(){ if(!rendered) fail(navigator.onLine ? "No se pudo cargar la ruta. Revisa tu señal e intenta de nuevo." : "📵 Sin señal. Abre este link una vez con señal y después funcionará aunque no haya señal."); flush(); });
+  }
+
+  function render(){
+    if(!ruta) return;
+    var regs = registros(), par = ruta.paradas || [], debe = 0, rec = 0, hechas = 0;
+    par.forEach(function(p){ debe += +p.debe || 0; if(regs[p.id]){ hechas++; rec += totalReg(regs[p.id]); } });
+    var chofer = lsGet("sps_chofer_nombre") || ruta.chofer || "";
+    var h = '<div class="card"><div class="name">' + esc(fmtFecha(ruta.fecha)) + '</div>'
+      + '<div class="sub">🚛 ' + esc(ruta.vehiculo || "") + (ruta.chofer ? ' · ' + esc(ruta.chofer) : '') + '</div>'
+      + '<div class="sum"><div><b>' + hechas + '/' + par.length + '</b><span>agricultores</span></div><div><b>' + fmtNum(rec) + '</b><span>recolectadas</span></div><div><b>' + fmtNum(Math.max(0, debe - rec)) + '</b><span>por recoger</span></div></div>'
+      + (ruta.cerrada ? '<div class="msg warn">🔒 Logística cerró esta ruta. Ya no se pueden hacer cambios.</div>'
+         : '<label>Tu nombre (chofer)</label><input type="text" id="c_nombre" value="' + esc(chofer) + '" placeholder="Ej: Marco Vidal" onchange="localStorage.setItem(\'sps_chofer_nombre\', this.value.trim())">')
+      + '</div>';
+    var pend = par.filter(function(p){ return !regs[p.id]; }), done = par.filter(function(p){ return regs[p.id]; });
+    if(pend.length) h += '<h3>Por visitar (' + pend.length + ')</h3>' + pend.map(card).join("");
+    if(done.length) h += '<h3>Visitados (' + done.length + ')</h3>' + done.map(card).join("");
+    main.innerHTML = h;
+    if(abierta) bindForm(abierta);
+  }
+  function card(p){
+    var g = registros()[p.id], tipos = (p.alv || []).filter(function(x){ return x.alveolos; });
+    var h = '<div class="card' + (g ? (totalReg(g) ? ' ok' : ' zero') : '') + '" id="p_' + esc(p.id) + '">'
+      + '<p class="name">' + esc(p.nombre) + '</p>'
+      + '<div class="sub">📍 ' + esc([p.direccion, p.comuna].filter(Boolean).join(", ") || "Sin dirección") + '</div>'
+      + (tipos.length > 1 ? tipos.map(function(x){ return '<span class="debe">Debe ' + fmtNum(x.debe) + ' · ' + x.alveolos + ' alv.</span>'; }).join("")
+         : '<span class="debe">Debe ' + fmtNum(p.debe) + (tipos.length ? ' · ' + tipos[0].alveolos + ' alv.' : '') + '</span>');
+    if(g){
+      var t = totalReg(g);
+      h += '<div style="margin-top:8px"><span class="done">' + (t ? '✓ Devolvió ' + fmtNum(t) : '✓ Visitado · 0 bandejas') + '</span>'
+        + (t ? ' <span style="font-size:13.5px;color:var(--muted)">quedan ' + fmtNum(Math.max(0, (+p.debe || 0) - t)) + '</span>' : '') + '</div>'
+        + '<div class="sub" style="margin-top:4px">' + esc([g.entrego ? "Entregó: " + g.entrego : "", fmtHora(g.atLocal), g.obs].filter(Boolean).join(" · ")) + '</div>'
+        + (g.pendiente ? '<span class="pend">⏳ Guardado en el teléfono · se enviará con señal</span>' : '');
+    }
+    var links = '';
+    if(p.maps && /^https:\/\//.test(p.maps)) links += '<a href="' + esc(p.maps) + '" target="_blank" rel="noopener">🧭 Cómo llegar</a>';
+    if(p.telefono) links += '<a href="tel:' + esc(String(p.telefono).replace(/[^\d+]/g, "")) + '">📞 Llamar</a>';
+    if(links && !g) h += '<div class="links">' + links + '</div>';
+    if(!ruta.cerrada){
+      if(abierta === p.id) h += formHtml(p, g);
+      else h += '<button class="btn ' + (g ? 'light' : 'go') + '" onclick="window.__abrir(\'' + esc(p.id) + '\')">' + (g ? '✎ Corregir' : '📥 Registrar devolución') + '</button>';
+    }
+    return h + '</div>';
+  }
+  function formHtml(p, g){
+    var tipos = (p.alv || []).filter(function(x){ return x.alveolos; });
+    var h = '<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:4px">';
+    if(tipos.length > 1){
+      tipos.forEach(function(x){
+        var v = g && g.porAlv ? (g.porAlv[x.alveolos] != null ? g.porAlv[x.alveolos] : "") : "";
+        h += '<label>Bandejas de ' + x.alveolos + ' alvéolos recibidas (debe ' + fmtNum(x.debe) + ')</label>'
+          + '<input type="number" inputmode="numeric" min="0" class="f_alv" data-alv="' + x.alveolos + '" data-debe="' + x.debe + '" value="' + esc(v) + '">';
+      });
+    } else {
+      h += '<label>Bandejas recibidas (debe ' + fmtNum(p.debe) + ')</label>'
+        + '<input type="number" inputmode="numeric" min="0" id="f_tot" value="' + esc(g ? totalReg(g) : "") + '">';
+    }
+    h += '<button class="btn small light" onclick="window.__todas(\'' + esc(p.id) + '\')">Todas (' + fmtNum(p.debe) + ')</button>'
+      + '<label>¿Quién entregó?</label><input type="text" id="f_quien" value="' + esc(g ? g.entrego || "" : "") + '" placeholder="Nombre de quien entrega">'
+      + '<label>Observación (opcional)</label><input type="text" id="f_obs" value="' + esc(g ? g.obs || "" : "") + '" placeholder="Ej: 5 quebradas · no estaba · entrega parcial">'
+      + '<button class="btn go" id="f_ok" onclick="window.__guardar(\'' + esc(p.id) + '\')">💾 Guardar</button>'
+      + '<button class="btn light" onclick="window.__abrir(null)">Cancelar</button><div id="f_msg"></div></div>';
+    return h;
+  }
+  function bindForm(id){
+    var el = document.getElementById("p_" + id); if(el) el.scrollIntoView({block: "start"});
+    var i = document.getElementById("f_tot") || document.querySelector(".f_alv"); if(i && !i.value) i.focus();
+  }
+  window.__abrir = function(id){ abierta = id; render(); };
+  window.__todas = function(id){
+    var p = (ruta.paradas || []).filter(function(x){ return x.id === id; })[0]; if(!p) return;
+    var t = document.getElementById("f_tot"); if(t) t.value = p.debe;
+    Array.prototype.forEach.call(document.querySelectorAll(".f_alv"), function(x){ x.value = x.getAttribute("data-debe"); });
+  };
+  window.__guardar = function(id){
+    var p = (ruta.paradas || []).filter(function(x){ return x.id === id; })[0]; if(!p) return;
+    var msg = document.getElementById("f_msg"), data = {}, tot = 0, ok = true;
+    var alvs = document.querySelectorAll(".f_alv");
+    if(alvs.length){
+      data.porAlv = {};
+      Array.prototype.forEach.call(alvs, function(x){
+        var v = x.value.trim(); if(v === "") return;
+        var n = parseInt(v, 10); if(isNaN(n) || n < 0){ ok = false; return; }
+        data.porAlv[x.getAttribute("data-alv")] = n; tot += n;
+      });
+      if(!Object.keys(data.porAlv).length){ msg.innerHTML = '<div class="msg err">Indica las bandejas recibidas (0 si no entregó).</div>'; return; }
+    } else {
+      var v = document.getElementById("f_tot").value.trim(), n = parseInt(v, 10);
+      if(v === "" || isNaN(n) || n < 0){ msg.innerHTML = '<div class="msg err">Indica las bandejas recibidas (0 si no entregó).</div>'; return; }
+      data.bandejas = tot = n;
+    }
+    if(!ok){ msg.innerHTML = '<div class="msg err">Hay una cantidad no válida.</div>'; return; }
+    if(tot > (+p.debe || 0) && !confirm("Registras " + tot + " bandejas y debía " + p.debe + ". ¿Es correcto?")) return;
+    var nombreEl = document.getElementById("c_nombre"), chofer = nombreEl ? nombreEl.value.trim() : lsGet("sps_chofer_nombre");
+    if(!chofer){ msg.innerHTML = '<div class="msg err">Escribe tu nombre arriba (chofer).</div>'; if(nombreEl) nombreEl.focus(); return; }
+    lsSet("sps_chofer_nombre", chofer);
+    data.chofer = chofer;
+    data.entrego = document.getElementById("f_quien").value.trim();
+    data.obs = document.getElementById("f_obs").value.trim().slice(0, 200);
+    data.atLocal = new Date().toISOString();
+    data.sinSenal = !navigator.onLine;
+    document.getElementById("f_ok").disabled = true;
+    // GPS sin bloquear: si no llega en 5 s se guarda igual
+    var listo = false;
+    function guardar(gps){
+      if(listo) return; listo = true;
+      if(gps) data.gps = gps;
+      var q = outbox(); q[id] = data; jset(KEY_Q, q);
+      abierta = null; render(); netBar(); flush();
+    }
+    if(navigator.geolocation){
+      navigator.geolocation.getCurrentPosition(function(pos){
+        guardar({lat: +pos.coords.latitude.toFixed(6), lng: +pos.coords.longitude.toFixed(6), precision: Math.round(pos.coords.accuracy)});
+      }, function(){ guardar(null); }, {enableHighAccuracy: true, timeout: 5000, maximumAge: 60000});
+      setTimeout(function(){ guardar(null); }, 5500);
+    } else guardar(null);
+  };
+
+  // Envía lo guardado: 1 escritura por agricultor
+  var enviando = {};
+  function flush(){
+    if(!window.FBC) return;
+    var q = outbox();
+    Object.keys(q).forEach(function(id){
+      if(enviando[id]) return;
+      enviando[id] = true;
+      var upd = {updatedAt: FBC.serverTimestamp()}; upd["registros." + id] = q[id];
+      FBC.updateDoc(FBC.doc(FBC.db, "recolecciones", token), upd).then(function(){
+        enviando[id] = false;
+        var qq = outbox(), enviado = qq[id];
+        if(enviado && enviado.atLocal === q[id].atLocal){ delete qq[id]; jset(KEY_Q, Object.keys(qq).length ? qq : null); }
+        if(ruta){ ruta.registros = ruta.registros || {}; ruta.registros[id] = q[id]; jset(KEY_R, ruta); }
+        netBar(); if(!document.getElementById("f_tot") && !document.querySelector(".f_alv")) render();
+      }).catch(function(err){
+        enviando[id] = false;
+        if(/permission|insufficient/i.test(err && err.message || "")){
+          ruta.cerrada = true; jset(KEY_R, ruta); render();
+          var m = document.createElement("div"); m.className = "msg err"; m.textContent = "No se pudo enviar: la ruta fue cerrada por logística. Avísale lo que registraste.";
+          main.insertBefore(m, main.firstChild);
+        }
+      });
+    });
+    netBar();
+  }
+
+  start();
+  window.addEventListener("fbc-ready", flush);
+})();
+</script>
+</body>
+</html>
